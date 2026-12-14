@@ -30,11 +30,11 @@
         <buyAndSellContract v-if="type == 'FUTURES'|| type == 'METALS'" ref="buyAndSellContractRef" :type="type" :lastPrice="lastPrice" :symbol="symbol"></buyAndSellContract>
       </div>
       <div class="rightDev">
-        <priceFluctuations :lastPrice="lastPrice" ref="priceFluctuationsRef" :type="type"></priceFluctuations>
+        <priceFluctuations :lastPrice="lastPrice" ref="priceFluctuationsRef" :type="type" :page-route="pageRoute"></priceFluctuations>
       </div>
     </div>
 
-    <floatingPanelProps ref="floatingPanelPropsRef"></floatingPanelProps>
+    <floatingPanelProps ref="floatingPanelPropsRef" :page-route="pageRoute"></floatingPanelProps>
   </div>
 </template>
 
@@ -48,9 +48,9 @@ import { useControlStore } from '@/stores/control';
 
 import { useUserStore } from '@/stores/user';
 import { getTicker } from '@/api/quotes';
-import { onLoad, onShow } from '@dcloudio/uni-app';
 
 import { formartRose } from '@/utils/util';
+import { usePageAlive } from '@/composables/usePageAlive';
 // stores
 const controlStore = useControlStore();
 const userStore = useUserStore();
@@ -76,17 +76,48 @@ const props = defineProps({
   symbol:{
 	  type:String,
 	  default:'BTC/USDT'
+  },
+  /** 宿主页面路由；用于极快连续切页时阻止隐藏页在异步回调中恢复订阅 */
+  pageRoute: {
+	  type: String,
+	  default: ''
   }
 })
 
+let disposed = false
+const pageAlive = usePageAlive(props.pageRoute)
+const isComponentPageActive = () => !disposed && pageAlive.isAlive()
+
+
+let tickerSymbol = ''
+let tickerHandler: any = null
+let activeSymbol = ''
+let realtimeActive = false
+
+const cleanupTicker = () => {
+  if (!tickerSymbol) return
+  socketService.value?.unsubscribe('ticker', tickerSymbol)
+  if (tickerHandler) socketService.value?.off(`${tickerSymbol}-ticker`, tickerHandler)
+  tickerHandler = null
+  tickerSymbol = ''
+}
 
 const loadInfo=(symbol:string)=>{
+  if (!symbol || disposed || !realtimeActive || !isComponentPageActive()) return
+  activeSymbol = symbol
 	nextTick(() => {
-		socketService.value.subscribe('ticker',symbol);
-		socketService.value.on(`${symbol}-ticker`, (data: any) => {
-			lastPrice.value = data.close
-			rose.value = Number((data.close-data.open)/data.open*100).toFixed(2)
-		})
+    if (disposed || !realtimeActive || !isComponentPageActive()) return
+    if (!socketService.value) return
+    if (tickerSymbol !== symbol) {
+      cleanupTicker()
+      tickerSymbol = symbol
+      socketService.value.subscribe('ticker',symbol);
+      tickerHandler = (data: any) => {
+        lastPrice.value = data.close
+        rose.value = Number((data.close-data.open)/data.open*100).toFixed(2)
+      }
+      socketService.value.on(`${symbol}-ticker`, tickerHandler)
+    }
 		priceFluctuationsRef.value?.loadData({
 		  klineType: props.type,
 		  symbol: symbol
@@ -108,17 +139,40 @@ const loadInfo=(symbol:string)=>{
 
 watch(
   () => controlStore.getQuotesData(props.type)?.symbol,
-  (newVal, oldVal) => {
+  (newVal) => {
 	if(newVal){
-		socketService.value.unsubscribe('ticker',oldVal);
-		socketService.value.unsubscribe('depth',oldVal); //取消原有订阅
 		loadInfo(newVal); //订阅新的交易对
 	}
   }
 );
 
-onShow(() => {
-  loadInfo(props.symbol)
+onMounted(() => {
+  if (!isComponentPageActive()) return
+  realtimeActive = true
+  loadInfo(controlStore.getQuotesData(props.type)?.symbol || props.symbol)
+})
+
+const suspendRealtime = () => {
+  realtimeActive = false
+  floatingPanelPropsRef.value?.suspendRealtime?.()
+  cleanupTicker()
+  priceFluctuationsRef.value?.suspendRealtime?.()
+}
+
+const resumeRealtime = () => {
+  if (disposed || !isComponentPageActive()) return
+  realtimeActive = true
+  const symbol = activeSymbol || controlStore.getQuotesData(props.type)?.symbol || props.symbol
+  if (symbol) loadInfo(symbol)
+}
+
+onUnmounted(() => {
+  disposed = true
+  pageAlive.dispose()
+  realtimeActive = false
+  floatingPanelPropsRef.value?.suspendRealtime?.()
+  cleanupTicker()
+  priceFluctuationsRef.value?.suspendRealtime?.()
 })
 	
 const getLastPrice=async(symbol:string)=>{
@@ -127,6 +181,7 @@ const getLastPrice=async(symbol:string)=>{
 		symbol: symbol
 	}
 	const data = await getTicker(params)
+	if (disposed || !isComponentPageActive()) return
 	lastPrice.value = data.close
 }
 
@@ -138,6 +193,11 @@ const checkBit = () => {
 const showChartBtn = () => {
   showChart.value = !showChart.value
 }
+
+defineExpose({
+  suspendRealtime,
+  resumeRealtime
+})
 
 </script>
 

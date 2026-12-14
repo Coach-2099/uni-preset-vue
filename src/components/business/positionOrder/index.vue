@@ -98,18 +98,26 @@ import { ref, onMounted, computed, onUnmounted, nextTick } from 'vue';
 import { useUserStore } from '@/stores/user';
 import { closeOrder, getFuturesOrderList, cancelFuturesOrder, setProfitOrLoss } from '@/api/trade'
 import { roundDown } from '@/utils/util'
-import { onShow } from '@dcloudio/uni-app';
 import dataDefault from '@/components/dataDefault/index.vue';
 import { useControlStore } from '@/stores/control';
 import { useI18n } from 'vue-i18n';
+import { usePageAlive } from '@/composables/usePageAlive';
 
 const { t } = useI18n();
 const props = defineProps({
   accountType:{
 	  type:String,
 	  default:'FUTURES'
+  },
+  /** 宿主页面路由；用于极快连续切页时阻止隐藏页重新订阅 ticker/user */
+  pageRoute: {
+	  type: String,
+	  default: ''
   }
 })
+
+const pageAlive = usePageAlive(props.pageRoute)
+const isComponentPageActive = () => pageAlive.isAlive()
 
 const controlStore = useControlStore();
 const userStore = useUserStore();
@@ -119,6 +127,10 @@ const ordersMap = ref(new Map())
 const size = ref(10)
 const current = ref(1)
 const symbolMap =ref(new Map()) //存储当前持仓单交易对
+let tickerHandler: any = null
+let userHandler: any = null
+let tickerSubscribed = false
+let userSubscribed = false
 const showDialog = ref(false)
 const stopProfit = ref(0) //止盈价格
 const stopLess = ref(0) //止损价
@@ -134,7 +146,7 @@ const myConfirm= () => {
 		return uni.showToast({title: t('position.enterTakeProfitStopLoss'), icon: 'none'})
 	}else if(stopProfit.value<0){
 		return uni.showToast({title: t('position.enterValidTakeProfit'), icon: 'none'})
-	}else if(stopLess.value<0 || stopLess.value){
+	}else if(stopLess.value<0){
 		return uni.showToast({title: t('position.enterValidStopLoss'), icon: 'none'})
 	}
 	const params ={
@@ -195,6 +207,7 @@ const loadPositions=async()=>{
 		size:size.value
 	}
 	const data = await getFuturesOrderList(params)
+	if (!isComponentPageActive()) return
 	ordersMap.value.clear()
 	data.records.forEach((item:any)=>{
 		ordersMap.value.set(item.orderNo,item)
@@ -206,45 +219,74 @@ const loadPositions=async()=>{
 }
 
 const subWebsocket =()=>{
-	setTimeout(()=>{
+	if (!socketService.value || !isComponentPageActive()) return
+	if (!tickerSubscribed) {
+		tickerSubscribed = true
 		socketService.value.subscribe('ticker')
-		socketService.value.on('ticker',(data: any)=>{
-				  if(symbolMap.value.has(data.symbol)){
-					  for(let val of ordersMap.value.values()){
-						if(val.status==='POSITIONING'){
-							val.unrealizedProfit = calculateUnrealizedProfit(data.close,val.direction,val.quantity,val.entryPrice)
-							val.unrealizedProfitScale=roundDown(val.unrealizedProfit/val.margin*100,2)
-							val.close = data.close
-						}
-					  }
-				  }
-		})
-		socketService.value.subscribeUser(userStore.userInfo.userId)
-		socketService.value.on(userStore.userInfo.userId, (data: any,type:string) => {
-					const payload = data
-					if(type === 'FUTURES_ORDER_ENTRUSTMENT' || type === 'FUTURES_ORDER_POSITION' || type ==='METALS_ORDER_POSITION' || type ==='METALS_ORDER_ENTRUSTMENT'){
-						ordersMap.value.set(payload.orderNo,payload)
-						if(type === 'FUTURES_ORDER_POSITION'|| type ==='METALS_ORDER_POSITION'){
-							symbolMap.value.set(payload.symbol,'')	
-						}
-					}else if(type === 'FUTURES_ORDER_CANCEL' ||type === 'FUTURES_ORDER_BOOM' ||type === 'FUTURES_ORDER_CLOSED' ||type === 'METALS_ORDER_CANCEL' ||type === 'METALS_ORDER_BOOM' ||type === 'METALS_ORDER_CLOSED' ){
-						ordersMap.value.delete(payload.orderNo)
+		tickerHandler = (data: any)=>{
+			if(symbolMap.value.has(data.symbol)){
+				for(let val of ordersMap.value.values()){
+					if(val.status==='POSITIONING'){
+						val.unrealizedProfit = calculateUnrealizedProfit(data.close,val.direction,val.quantity,val.entryPrice)
+						val.unrealizedProfitScale=roundDown(val.unrealizedProfit/val.margin*100,2)
+						val.close = data.close
 					}
-		})
-	},500)
+				}
+			}
+		}
+		socketService.value.on('ticker', tickerHandler)
+	}
+	const userId = userStore.userInfo.userId
+	if (userId && !userSubscribed) {
+		userSubscribed = true
+		socketService.value.subscribeUser(userId)
+		userHandler = (data: any,type:string) => {
+			const payload = data
+			if(type === 'FUTURES_ORDER_ENTRUSTMENT' || type === 'FUTURES_ORDER_POSITION' || type ==='METALS_ORDER_POSITION' || type ==='METALS_ORDER_ENTRUSTMENT'){
+				ordersMap.value.set(payload.orderNo,payload)
+				if(type === 'FUTURES_ORDER_POSITION'|| type ==='METALS_ORDER_POSITION'){
+					symbolMap.value.set(payload.symbol,'')
+				}
+			}else if(type === 'FUTURES_ORDER_CANCEL' ||type === 'FUTURES_ORDER_BOOM' ||type === 'FUTURES_ORDER_CLOSED' ||type === 'METALS_ORDER_CANCEL' ||type === 'METALS_ORDER_BOOM' ||type === 'METALS_ORDER_CLOSED' ){
+				ordersMap.value.delete(payload.orderNo)
+			}
+		}
+		socketService.value.on(userId, userHandler)
+	}
 }
-onShow(()=>{
-	loadPositions()
-	subWebsocket()
-})
 onMounted(() => {
   nextTick(() => {
+	  if (!isComponentPageActive()) return
+	  loadPositions()
 	  subWebsocket()
   })
 })
+const suspendRealtime = () => {
+	if (tickerSubscribed) socketService.value?.unsubscribe('ticker')
+	if (tickerHandler) socketService.value?.off('ticker', tickerHandler)
+	const userId = userStore.userInfo.userId
+	if (userSubscribed) socketService.value?.unsubscribeUser(userId)
+	if (userHandler && userId) socketService.value?.off(userId, userHandler)
+	tickerHandler = null
+	userHandler = null
+	tickerSubscribed = false
+	userSubscribed = false
+}
+
+const resumeRealtime = () => {
+	if (!isComponentPageActive()) return
+	loadPositions()
+	subWebsocket()
+}
+
 onUnmounted(() => {
-	socketService.value.unsubscribe('ticker');
-	socketService.value.unsubscribeUser(userStore.userInfo.userId);
+	pageAlive.dispose()
+	suspendRealtime()
+})
+
+defineExpose({
+	suspendRealtime,
+	resumeRealtime
 })
 </script>
 

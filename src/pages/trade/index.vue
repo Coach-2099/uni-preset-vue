@@ -22,10 +22,10 @@
         </div>
         <div class="tabBox">
           <div v-if="activeTab === 'left'">
-            <trendChart type="SPOT"></trendChart>
+            <trendChart ref="trendChartRef" type="SPOT" :page-route="PAGE_ROUTE"></trendChart>
           </div>
           <div v-if="activeTab === 'right'">
-            <tradingFunArea type="SPOT" :symbol="symbol"></tradingFunArea>
+            <tradingFunArea ref="tradingFunAreaRef" type="SPOT" :symbol="symbol" :page-route="PAGE_ROUTE"></tradingFunArea>
           </div>
         </div>
       </div>
@@ -33,7 +33,6 @@
         <van-tabs
           v-model:active="active"
           offset-top="74"
-          @click-tab="onClickTab"
           background="var(--color-background-1)"
           title-active-color="var(--color-tab-text)"
           title-inactive-color="#B0B0B0"
@@ -41,13 +40,13 @@
           sticky
         >
           <van-tab v-if="activeTab === 'left'" :title="$t('contract.orderBook')">
-            <realTimeTransactions ref="realTimeTransactionsRef" type="SPOT"></realTimeTransactions>
+            <realTimeTransactions ref="realTimeTransactionsRef" type="SPOT" :active="active === 0" :page-route="PAGE_ROUTE"></realTimeTransactions>
           </van-tab>
           <van-tab v-if="activeTab === 'left'" :title="$t('contract.transactions')">
-            <transactionOrder ref="transactionOrderRef" type="SPOT"></transactionOrder>
+            <transactionOrder ref="transactionOrderRef" type="SPOT" :active="active === 1" :page-route="PAGE_ROUTE"></transactionOrder>
           </van-tab>
           <van-tab v-if="activeTab === 'right'" :title="$t('contract.order')">
-            <tradeOrder ref="tradeOrderRef"></tradeOrder>
+            <tradeOrder ref="tradeOrderRef" :page-route="PAGE_ROUTE"></tradeOrder>
           </van-tab>
         </van-tabs>
         <div v-if="activeTab === 'right'" class="orderIconBox pos-absolute" @click="goOrder">
@@ -67,8 +66,8 @@
 </template>
 
 <script lang="ts" setup>
-import { onMounted, ref, computed, nextTick ,watch} from 'vue'
-import { onHide, onLaunch, onLoad, onShow } from "@dcloudio/uni-app";
+import { onMounted, ref, computed, nextTick, watch, onUnmounted } from 'vue'
+import { onHide, onLaunch, onLoad, onShow, onUnload } from "@dcloudio/uni-app";
 import CustomNavBar from '@/components/customNavBar/index.vue';
 import trendChart from '@/components/trendChart/index.vue';
 import realTimeTransactions from '@/components/business/realTimeTransactions/index.vue'
@@ -76,6 +75,8 @@ import transactionOrder from '@/components/business/transactionOrder/index.vue'
 import tradeOrder from '@/components/business/tradeOrder/index.vue'
 import tradingFunArea from '@/components/business/tradingFunArea/index.vue'
 import { useControlStore } from '@/stores/control';
+import { usePageAlive } from '@/composables/usePageAlive';
+import { isTopPageRoute } from '@/utils/pageVisibility';
 
 // stores
 const controlStore = useControlStore();
@@ -85,10 +86,13 @@ const active = ref(0)
 const activeTab = ref<'left' | 'right'>('left')
 const themeVal = uni.getStorageSync('APP_THEME') || 'light'
 
+const trendChartRef: any = ref(null)
+const tradingFunAreaRef: any = ref(null)
 const realTimeTransactionsRef: any = ref(null)
 const transactionOrderRef: any = ref(null)
 const tradeOrderRef: any = ref(null)
 
+const PAGE_ROUTE = 'pages/trade/index'
 const symbol = ref('BTC/USDT')
 
 // 添加状态栏高度变量
@@ -104,11 +108,61 @@ watch(
   () => controlStore.getQuotesData('SPOT')?.symbol,
   (newVal, oldVal) => {
 	if(newVal){
-		loadInfo(newVal); //订阅新的交易对
 		symbol.value = newVal
 	}
   }
 )
+
+const suspendChildren = () => {
+  trendChartRef.value?.suspendRealtime?.()
+  tradingFunAreaRef.value?.suspendRealtime?.()
+  realTimeTransactionsRef.value?.suspendRealtime?.()
+  transactionOrderRef.value?.suspendRealtime?.()
+  tradeOrderRef.value?.suspendRealtime?.()
+}
+
+const resumeChildren = () => {
+  trendChartRef.value?.resumeRealtime?.()
+  tradingFunAreaRef.value?.resumeRealtime?.()
+  realTimeTransactionsRef.value?.resumeRealtime?.()
+  transactionOrderRef.value?.resumeRealtime?.()
+  tradeOrderRef.value?.resumeRealtime?.()
+}
+
+/**
+ * 页面存活守卫（统一封装）：H5 路由事件兜底 + onHide/onUnmounted 取消待执行回调。
+ * 0~1ms 连续切页时 onHide 可能不触发，一旦离开栈顶立即暂停订阅；重新成为栈顶时恢复。
+ */
+const pageAlive = usePageAlive(PAGE_ROUTE, {
+  onLeave: () => suspendChildren(),
+  onEnter: () => {
+    nextTick(() => {
+      if (pageAlive.isAlive()) resumeChildren()
+    })
+  }
+})
+
+
+onHide(() => {
+  pageAlive.setVisible(false)
+})
+
+onShow(() => {
+  // onShow 也可能在极快跳转中晚于路由切换执行，先校验栈顶路由
+  if (!isTopPageRoute(PAGE_ROUTE)) {
+    pageAlive.setVisible(false)
+    return
+  }
+  pageAlive.setVisible(true)
+})
+
+onUnload(() => {
+  pageAlive.dispose()
+})
+
+onUnmounted(() => {
+  pageAlive.dispose()
+})
 
 // 在组件首次挂载时，确保预先初始化当前激活的组件
 onMounted(() => {
@@ -129,6 +183,7 @@ onMounted(() => {
 })
 
 onLoad(() => {
+  pageAlive.setVisible(isTopPageRoute(PAGE_ROUTE))
   uni.hideTabBar()
   if(controlStore.getQuotesData('SPOT')?.symbol){
     symbol.value= controlStore.getQuotesData('SPOT')?.symbol
@@ -138,21 +193,10 @@ onLoad(() => {
       activeType:'right'
     })
   }
-	loadInfo(symbol.value)
+  // 深度/K 线由子组件的 onMounted 与 resumeRealtime 驱动，不再使用延迟 timer
   // 修正类型错误，确保赋值为 'left' 或 'right'
   activeTab.value = controlStore.getQuotesData('SPOT')?.activeType || 'left';
 })
-
-const loadInfo =(symbol:string)=>{
-	nextTick(()=>{
-		setTimeout(()=>{
-			realTimeTransactionsRef.value?.loadData({  //调用深度行情，只有在K线图页面才处理
-			  klineType: 'SPOT',
-			  symbol: symbol
-			})
-		},100)
-	})
-}
 
 
 onLaunch(() => {
@@ -160,6 +204,9 @@ onLaunch(() => {
 })
 
 const switchTab = (tab: 'left' | 'right') => {
+  if (tab === activeTab.value) return
+  // 切换面板前先暂停旧面板，避免卸载前的重复订阅/定时器残留
+  suspendChildren()
   activeTab.value = tab
 
   // #ifdef APP-PLUS
@@ -177,24 +224,6 @@ const sliderStyle = computed(() => ({
 const goOrder = () => {
   uni.navigateTo({
     url: '/pages/transactionOrder/index?type=SPOT'
-  })
-}
-
-const onClickTab = (e: any) => {
-  console.log('点击了标签页', e);
-  nextTick(() => {
-    let currentRef : any
-    switch(active.value) {
-      case 0:
-        currentRef = realTimeTransactionsRef
-        break
-      case 1:
-        currentRef = transactionOrderRef
-        break
-		default:
-    }
-    console.log('currentRef', currentRef.value)
-    currentRef.value?.loadData({klineType: 'SPOT', symbol: symbol.value});
   })
 }
 

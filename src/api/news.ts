@@ -1,5 +1,7 @@
 // GoldBrokerRssParser.js
 import axios from 'axios';
+import { isMockEnabled } from '@/mock';
+import { getMockRssFeed } from '@/mock/rss';
 // 使用多种代理服务作为备选方案，提高成功率
 const proxyServices = [
 	{
@@ -109,6 +111,8 @@ const proxyServices = [
 // 尝试从 RSS 源获取数据
 export default {
 	async fetchRssData() {
+		// Mock 模式完全离线，直接返回本地贵金属 feed
+		if (isMockEnabled) return getMockRssFeed('metals')
 		const targetRssUrl = 'https://goldbroker.com/news.rss';
 		let feedData = {}
 		// 依次尝试每种代理服务，直到成功

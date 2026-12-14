@@ -4,8 +4,8 @@ import { useTheme } from "@/theme";
 
 const { setTheme } = useTheme()
 onLaunch(() => {
-  // 全局隐藏系统默认导航栏
-  uni.hideTabBar()
+  // 全局隐藏系统默认导航栏；非 tabBar 页面失败不应产生未捕获异常
+  uni.hideTabBar({ fail: () => {} })
 
   const systemTheme = uni.getStorageSync('APP_THEME') || 'light'
   console.log('systemTheme::主题', systemTheme)

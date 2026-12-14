@@ -21,10 +21,10 @@
       </div>
       <div class="tabBox">
         <div v-if="activeTab === 'left'">
-          <trendChart type="METALS"></trendChart>
+          <trendChart ref="trendChartRef" type="METALS" :page-route="PAGE_ROUTE"></trendChart>
         </div>
         <div v-if="activeTab === 'right'">
-          <tradingFunArea type="METALS" :symbol="symbol"></tradingFunArea>
+          <tradingFunArea ref="tradingFunAreaRef" type="METALS" :symbol="symbol" :page-route="PAGE_ROUTE"></tradingFunArea>
         </div>
       </div>
     </div>
@@ -41,13 +41,13 @@
         sticky
       >
         <van-tab v-if="activeTab === 'left'" :title="$t('contract.orderBook')">
-          <realTimeTransactions ref="realTimeTransactionsRef" type="METALS"></realTimeTransactions>
+          <realTimeTransactions ref="realTimeTransactionsRef" type="METALS" :active="active === 0" :page-route="PAGE_ROUTE"></realTimeTransactions>
         </van-tab>
         <van-tab v-if="activeTab === 'left'" :title="$t('contract.transactions')">
-          <transactionOrder  ref="transactionOrderRef" type="METALS"></transactionOrder>
+          <transactionOrder  ref="transactionOrderRef" type="METALS" :active="active === 1" :page-route="PAGE_ROUTE"></transactionOrder>
         </van-tab>
         <van-tab v-if="activeTab === 'right'" :title="$t('contract.position')">
-          <positionOrder accountType="METALS"></positionOrder>
+          <positionOrder ref="positionOrderRef" accountType="METALS" :page-route="PAGE_ROUTE"></positionOrder>
         </van-tab>
 		<div v-if="activeTab === 'right'" class="orderIconBox pos-absolute" @click="goOrder">
 		  <image
@@ -67,7 +67,7 @@
 
 <script lang="ts" setup>
 import { ref, computed,onMounted,nextTick,onUnmounted,watch } from 'vue';
-import { onHide, onLoad } from "@dcloudio/uni-app";
+import { onHide, onLoad, onShow, onUnload } from "@dcloudio/uni-app";
 import CustomNavBar from '@/components/customNavBar/index.vue';
 import trendChart from '@/components/trendChart/index.vue';
 import realTimeTransactions from '@/components/business/realTimeTransactions/index.vue'
@@ -75,6 +75,8 @@ import transactionOrder from '@/components/business/transactionOrder/index.vue'
 import positionOrder from '@/components/business/positionOrder/index.vue'
 import tradingFunArea from '@/components/business/tradingFunArea/index.vue'
 import { useControlStore } from '@/stores/control';
+import { usePageAlive } from '@/composables/usePageAlive';
+import { isTopPageRoute } from '@/utils/pageVisibility';
 
 import { useUserStore } from '@/stores/user';
 
@@ -87,10 +89,17 @@ const tabsRefs: any = ref(null);
 const active = ref(0)
 const activeTab = ref<'left' | 'right'>('left');
 const switchTab = (tab: 'left' | 'right') => {
+  if (tab === activeTab.value) return
+  // 切换面板前先暂停旧面板，避免卸载前的重复订阅/定时器残留
+  suspendChildren()
   activeTab.value = tab;
 };
+const trendChartRef: any = ref(null)
+const tradingFunAreaRef: any = ref(null)
 const realTimeTransactionsRef: any = ref(null)
 const transactionOrderRef: any = ref(null)
+const positionOrderRef: any = ref(null)
+const PAGE_ROUTE = 'pages/metals/index'
 const symbol = ref('XAU/USD') //默认交易对
 
 const statusBarHeight = ref('0px')
@@ -99,11 +108,61 @@ watch(
   () => controlStore.getQuotesData('METALS')?.symbol,
   (newVal, oldVal) => {
 	if(newVal){
-		loadInfo(newVal); //订阅新的交易对
 		symbol.value = newVal
 	}
   }
 )
+
+const suspendChildren = () => {
+  trendChartRef.value?.suspendRealtime?.()
+  tradingFunAreaRef.value?.suspendRealtime?.()
+  realTimeTransactionsRef.value?.suspendRealtime?.()
+  transactionOrderRef.value?.suspendRealtime?.()
+  positionOrderRef.value?.suspendRealtime?.()
+}
+
+const resumeChildren = () => {
+  trendChartRef.value?.resumeRealtime?.()
+  tradingFunAreaRef.value?.resumeRealtime?.()
+  realTimeTransactionsRef.value?.resumeRealtime?.()
+  transactionOrderRef.value?.resumeRealtime?.()
+  positionOrderRef.value?.resumeRealtime?.()
+}
+
+/**
+ * 页面存活守卫（统一封装）：H5 路由事件兜底 + onHide/onUnmounted 取消待执行回调。
+ * 0~1ms 连续切页时 onHide 可能不触发，一旦离开栈顶立即暂停订阅；重新成为栈顶时恢复。
+ */
+const pageAlive = usePageAlive(PAGE_ROUTE, {
+  onLeave: () => suspendChildren(),
+  onEnter: () => {
+    nextTick(() => {
+      if (pageAlive.isAlive()) resumeChildren()
+    })
+  }
+})
+
+
+onHide(() => {
+  pageAlive.setVisible(false)
+})
+
+onShow(() => {
+  // onShow 也可能在极快跳转中晚于路由切换执行，先校验栈顶路由
+  if (!isTopPageRoute(PAGE_ROUTE)) {
+    pageAlive.setVisible(false)
+    return
+  }
+  pageAlive.setVisible(true)
+})
+
+onUnload(() => {
+  pageAlive.dispose()
+})
+
+onUnmounted(() => {
+  pageAlive.dispose()
+})
 
 onMounted(() => {
   // #ifdef APP-PLUS
@@ -118,6 +177,7 @@ onMounted(() => {
 
 
 onLoad(() => {
+  pageAlive.setVisible(isTopPageRoute(PAGE_ROUTE))
   uni.hideTabBar()
   // 修正类型错误，确保赋值为 'left' 或 'right'
   if(controlStore.getQuotesData('METALS')?.symbol){
@@ -128,20 +188,8 @@ onLoad(() => {
 		  activeType:'right'
 	  })
   }
-	loadInfo(symbol.value)
   activeTab.value = controlStore.getQuotesData('METALS')?.activeType || 'left';
 })
-
-const loadInfo =(symbol:string)=>{
-	nextTick(()=>{
-		setTimeout(()=>{
-			realTimeTransactionsRef.value?.loadData({  //调用深度行情，只有在K线图页面才处理
-			  klineType: 'METALS',
-			  symbol: symbol
-			})
-		},100)
-	})
-}
 
 //调换订单历史
 const goOrder = () => {
@@ -150,28 +198,11 @@ const goOrder = () => {
   })
 }
 
-onUnmounted(() => {
-	socketService.value.unsubscribe('ticker',symbol.value);
-	socketService.value.unsubscribe('depth',symbol.value);
-	socketService.value.unsubscribe('kline',symbol.value);
-	socketService.value.unsubscribe('ticker');
-})
-
-const onClickTab = (e: any) => {
+const onClickTab = () => {
+  // 面板订阅由 realTimeTransactions / transactionOrder 的 active prop 驱动：
+  // 非当前 tab 自动 suspendRealtime，当前 tab 自动 loadData。
   nextTick(() => {
-    let currentRef : any
-    switch(active.value) {
-      case 0:
-        currentRef = realTimeTransactionsRef
-        break
-      case 1:
-        currentRef = transactionOrderRef
-        break
-		default:
-    }
-    console.log('contract currentRef', currentRef.value)
-    tabsRefs.value.resize()
-    currentRef.value?.loadData({klineType: 'METALS', symbol: symbol.value});
+    tabsRefs.value?.resize?.()
   })
 }
 

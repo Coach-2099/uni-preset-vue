@@ -34,6 +34,7 @@
           <selectSpot
             ref="SelectSpotRef"
             type="SPOT"
+            :page-route="pageRoute"
             v-model:searchVal="searchValue"
             @closeModel="showFLoatingPanel"
           ></selectSpot>
@@ -42,6 +43,7 @@
           <selectSpot
             ref="SelectFutureGoodsRef"
             type="FUTURES"
+            :page-route="pageRoute"
             v-model:searchVal="searchValue"
             @closeModel="showFLoatingPanel"
           ></selectSpot>
@@ -50,6 +52,7 @@
           <selectSpot
             ref="SelectMetalsGoodsRef"
             type="METALS"
+            :page-route="pageRoute"
             v-model:searchVal="searchValue"
             @closeModel="showFLoatingPanel"
           ></selectSpot>
@@ -60,13 +63,22 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, ref, computed } from 'vue';
+import { nextTick, ref, computed, onDeactivated, onUnmounted } from 'vue';
 import type { Component } from 'vue';
 import selectSpot from '@/components/business/selectSpot/index.vue';
-import { onShow } from '@dcloudio/uni-app';
+import { onHide } from '@dcloudio/uni-app';
+import { usePageAlive } from '@/composables/usePageAlive';
 
 import { useUserStore } from '@/stores/user';
 const userStore = useUserStore();
+const props = defineProps({
+  /** 宿主页面路由；父组件未传时在创建时取当前栈顶路由 */
+  pageRoute: {
+    type: String,
+    default: ''
+  }
+});
+const pageAlive = usePageAlive(props.pageRoute)
 const SelectSpotRef: any = ref(null)
 const SelectFutureGoodsRef: any = ref(null)
 const SelectMetalsGoodsRef: any = ref(null)
@@ -78,15 +90,44 @@ const socketService = computed(() => userStore.socketService);
 
 const tabsRefs:any = ref(null)
 
+const currentRoute = () => {
+  const pages = typeof getCurrentPages === 'function' ? getCurrentPages() : []
+  const page = pages[pages.length - 1]
+  return page?.route ? `/${page.route}` : ''
+}
+
+/** 同页选择品种时不要再次 switchTab，否则会触发当前页 onHide 导致图表停订阅 */
+const switchToMarketPage = (url: string) => {
+  if (currentRoute() === url) return
+  uni.switchTab({ url })
+}
+
+const stopAllTickers = () => {
+  SelectSpotRef.value?.stopTicker?.()
+  SelectFutureGoodsRef.value?.stopTicker?.()
+  SelectMetalsGoodsRef.value?.stopTicker?.()
+}
+
+/**
+ * 页面隐藏/卸载时暂停：关闭弹层并取消三个市场列表的 ticker 订阅。
+ * 只依赖父页面级 suspendChildren 级联调用，避免隐藏页残留全局 ticker 定时器。
+ */
+const suspendRealtime = () => {
+  if (showBottom.value) showBottom.value = false
+  stopAllTickers()
+}
+
 /**
  * 显示浮窗
  * @param data 传递过来的类型，决定查询那种数据
  */
 const showFLoatingPanel = (data: any) => {
   showBottom.value = !showBottom.value;
+  if (!showBottom.value) stopAllTickers()
   jumpKlineType.value = data.type;
   nextTick(() => {
-    console.log('data!!!!!', data)
+    // 极快切页后不再加载内部列表；仅数据加载要求弹层仍打开，跳转逻辑保持
+    if (!pageAlive.isAlive()) return
     if (data.type) {
       // 此处是加载数据
       if(showBottom.value) {
@@ -111,23 +152,17 @@ const showFLoatingPanel = (data: any) => {
     console.log('跳转', data)
     // 此处是选中货币后 则跳转到相关页面
     if (data.jumpType) {
-	  socketService.value.unsubscribe('ticker');
+      stopAllTickers()
       if (jumpKlineType.value == data.jumpType) {
         showBottom.value =!showBottom.value;
         return
       }
       if (data.jumpType === 'SPOT') {
-        uni.switchTab({
-          url: '/pages/trade/index'
-        })
+        switchToMarketPage('/pages/trade/index')
       } else if (data.jumpType === 'FUTURES') {
-        uni.switchTab({
-          url: '/pages/contract/index'
-        })
+        switchToMarketPage('/pages/contract/index')
       } else if (data.jumpType === 'METALS') {
-		   uni.switchTab({
-			 url: '/pages/metals/index'
-		   })
+		   switchToMarketPage('/pages/metals/index')
       }
     }
   })
@@ -136,7 +171,7 @@ const showFLoatingPanel = (data: any) => {
 const onClickButton = () => {
   if (jumpKlineType.value == 'SPOT') {
     SelectSpotRef.value?.searchFun()
-  } else if (jumpKlineType.value == 'FUTURE') {
+  } else if (jumpKlineType.value == 'FUTURES') {
     SelectFutureGoodsRef.value?.searchFun()
   } else if (jumpKlineType.value == 'METALS') {
     SelectMetalsGoodsRef.value?.searchFun()
@@ -169,12 +204,25 @@ const onClickTab = (e: any) => {
 // 关闭页面 停止ws
 const beforeClose = () => {
   showBottom.value =!showBottom.value;
-  socketService.value.unsubscribe('ticker');
+  stopAllTickers()
 }
+
+// 页面隐藏 / 组件失活 / 卸载：关闭弹层并停止内部 ticker
+onHide(() => {
+  suspendRealtime()
+})
+onDeactivated(() => {
+  suspendRealtime()
+})
+onUnmounted(() => {
+  pageAlive.dispose()
+  suspendRealtime()
+})
 
 // 将方法暴露给父组件
 defineExpose({
-  showFLoatingPanel
+  showFLoatingPanel,
+  suspendRealtime
 })
 
 </script>

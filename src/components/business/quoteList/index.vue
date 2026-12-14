@@ -183,7 +183,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, defineProps, defineEmits, computed, ref, watch, nextTick, reactive } from 'vue';
+import { onMounted, onUnmounted, defineProps, defineEmits, computed, ref, watch, nextTick, reactive } from 'vue';
 import basePullRefresh from '@/components/basePullRefresh/index.vue';
 
 import { getSymbolsLastPrice } from '@/api/quotes'
@@ -204,6 +204,8 @@ const isLoading = ref(false)
  */
 const loadingData = ref(true)
 const symbolMap = reactive(new Map())
+/** 卸载后丢弃迟到的列表数据，避免对已销毁组件重复赋值 */
+let disposed = false
 
 const props = defineProps({
   type: {
@@ -242,6 +244,10 @@ onMounted(() => {
   // loadData()
 })
 
+onUnmounted(() => {
+  disposed = true
+})
+
 
 // 自主获取数据
 const loadData = async () => {
@@ -253,6 +259,7 @@ const loadData = async () => {
       // sortDirection: sortDirection.value
     }
     const data = await getSymbolsLastPrice(params)
+    if (disposed) return
     data.forEach((item: any) => {
       item.tradeToken = item.symbol.split('/')[0]
       item.basicToken = item.symbol.split('/')[1]

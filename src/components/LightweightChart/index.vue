@@ -14,7 +14,7 @@
         </text>
       </div>
     </view>
-    <view class="flex items-cneter justify-cneter fs-10 px-5 mb-5">
+    <view class="ema-legend flex items-center justify-center fs-10 px-5 mb-5">
       <div 
         v-for="ema in visibleEMAData" 
         :key="ema.period"
@@ -23,7 +23,7 @@
       >
         <div class="legend-dot mr-1" :style="{ backgroundColor: ema.color }"></div>
         <text class="mr-2">EMA{{ ema.period }}:</text>
-        <text>{{ ema.value || '--' }}</text>
+        <text class="ema-value">{{ ema.value }}</text>
       </div>
     </view>
     <view id="chartTemp">
@@ -105,15 +105,28 @@ const defaultEMAConfigs: EMAConfig[] = [
   { period: 28, color: '#B39DDB', lineWidth: 2, visible: true }
 ]
 
+/**
+ * EMA 图例只做展示，必须格式化：lightweight-charts 计算结果是长小数，
+ * 直接渲染会把窄屏撑出横向滚动。
+ */
+const formatLegendValue = (value: unknown): string => {
+  const num = Number(value)
+  if (!Number.isFinite(num)) return '--'
+  if (Math.abs(num) >= 1000) return num.toFixed(2)
+  if (Math.abs(num) >= 1) return num.toFixed(4)
+  return num.toFixed(6)
+}
+
 const visibleEMAData = computed(() => {
-  return Array.from(emaSeriesMap.value.values()).map(series => {
+  // key 就是初始化时使用的 emaConfigs.period，直接取用，避免 title 为空导致图例丢失周期
+  return Array.from(emaSeriesMap.value.entries()).map(([period, series]) => {
     const lastData = series.data().at(-1)
     return {
-      period: series.options().title?.split(' ')[1],
-      value: lastData?.value,
+      period,
+      value: formatLegendValue(lastData?.value),
       color: series.options().color
     }
-  }).filter(Boolean)
+  })
 })
 
 // 图表实例
@@ -420,6 +433,8 @@ const initChartStructure = async () => {
   chart = createChart(container, {
     width: chartContainer.value.clientWidth,
     height: 400,
+    // 固定有效 locale，避免部分环境 navigator.language 非法导致 tickMark 抛错
+    localization: { locale: 'en-US' },
     layout: { 
       background: {
         color: props.theme === 'dark' ? '#1E1E1E' : '#FFFFFF'
@@ -567,10 +582,13 @@ const initChartStructure = async () => {
 const renderChartData = async () => {
   if (!chart || !candleSeries) return
 
+  // 防御性裁剪，保证图表内部最多持有 500 根
+  const sourceData = Array.isArray(props.data) ? props.data.slice(-500) : []
+
   // 动态设置价格精度
-  if (props.data.length > 0) {
+  if (sourceData.length > 0) {
     // 计算最大小数位数
-    const maxDecimals = props.data.reduce((max, d) => {
+    const maxDecimals = sourceData.reduce((max, d) => {
       const priceStr = d.close.toString();
       const decimalIndex = priceStr.indexOf('.');
       return decimalIndex === -1 ? 0 : Math.max(max, priceStr.length - decimalIndex - 1);
@@ -588,23 +606,11 @@ const renderChartData = async () => {
   }
 
   // 新增数据排序和验证
-  const sortedData = [...props.data].sort((a, b) => a.time - b.time)
+  const sortedData = [...sourceData].sort((a, b) => a.time - b.time)
   validateDataConsistency(sortedData)
 
-  // 强制清除旧系列并重建
-  // chart.removeSeries(candleSeries)
-  // candleSeries = chart.addSeries(CandlestickSeries, {
-  //   upColor: '#26a69a',
-  //   downColor: '#ef5350',
-  //   borderVisible: false,
-  //   wickUpColor: '#26a69a',
-  //   wickDownColor: '#ef5350'
-  // })
-
   // 设置蜡烛图数据
-  // candleSeries.setData(props.data)
-  candleSeries.setData([...props.data])  // 使用新数组保证引用更新
-
+  candleSeries.setData(sortedData)  // 使用新数组保证引用更新
 
   // 设置成交量数据
   resetVolumeSeries()
@@ -617,8 +623,8 @@ const renderChartData = async () => {
 
   // 设置可视范围
   chart.timeScale().setVisibleLogicalRange({
-    from: Math.max(0, props.data.length - 30),
-    to: props.data.length - 1
+    from: Math.max(0, sortedData.length - 30),
+    to: sortedData.length - 1
   })
 
   
@@ -716,8 +722,9 @@ const exposeMethods = {
   
   // 全量替换数据（用于历史数据）
   replaceAllData(newData: CandleData[]) {
-    candleSeries?.setData(newData)
-    volumeSeries.value?.setData(newData.map(createVolumeData))
+    const safeData = Array.isArray(newData) ? newData.slice(-500) : []
+    candleSeries?.setData(safeData)
+    volumeSeries.value?.setData(safeData.map(createVolumeData))
     updateAllEMAData()
   },
   //清空数据
@@ -842,6 +849,30 @@ defineExpose({
   width: 100%;
   height: 450px;
   position: relative;
+  overflow-x: hidden;
+}
+
+/* EMA 图例：允许换行，单项限制宽度并截断，避免长小数撑破窄屏 */
+.ema-legend {
+  width: 100%;
+  max-width: 100%;
+  flex-wrap: wrap;
+  row-gap: 4px;
+  overflow: hidden;
+
+  > div {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+  }
+
+  .ema-value {
+    display: inline-block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }
 
 .time-toolbar {

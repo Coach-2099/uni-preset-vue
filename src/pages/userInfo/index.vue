@@ -288,6 +288,7 @@ import { ref, onMounted, onUnmounted, createApp } from 'vue';
 import { useUserStore } from '@/stores/user';
 import { useI18n } from 'vue-i18n';
 import { getCustomerService } from '@/api/common';
+import { isMockEnabled } from '@/mock';
 
 const { t } = useI18n();
 
@@ -295,7 +296,8 @@ const DEFAULT_USER_INFO = {
   username: t('common.unloginUser'),
   uid: '--',
   isValid: 0, // 0:未认证 1:认证中 2:认证成功
-  avatar: '@/static/svg/home/user.svg',
+  // 运行时图片地址必须是可请求的静态路径，'@/...' 会被拼成 /pages/userInfo/@/... 导致 404
+  avatar: '/static/svg/home/user.svg',
   nickname: '',
 }
 
@@ -389,6 +391,10 @@ const goBack = () => {
 }
 
 const goCustomerService = () => {
+	if (isMockEnabled) {
+		uni.navigateTo({ url: '/pages/messageList/index' })
+		return
+	}
 	location.href = 'https://msg.btchatc1.top?appId=0qkyvQAz&userId='+userInfo.value.userId+'&redirectUrl='+encodeURIComponent(customerUrl.value)
 }
 
