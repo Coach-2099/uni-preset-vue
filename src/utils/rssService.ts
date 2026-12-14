@@ -8,6 +8,8 @@
 import 'events';
 import Parser from 'rss-parser';
 import axios from 'axios';
+import { isMockEnabled } from '@/mock';
+import { getMockRssFeed } from '@/mock/rss';
 
 // Create a CORS proxy URL (you can use a public one or set up your own)
 // Be aware that public CORS proxies may have limitations
@@ -15,6 +17,8 @@ const CORS_PROXY = 'https://corsproxy.io/?url=';
 
 export default {
   async fetchRssFeed(feedUrl) {
+    // Mock 模式完全离线，直接返回本地同构 feed
+    if (isMockEnabled) return getMockRssFeed('crypto')
     try {
 		// Initialize parser after getting the response
 		const parser = new Parser();

@@ -315,7 +315,12 @@
                 </div>
                 <div class="title ml-15 fw-b text-black mt-10 fs-16">{{item?.title}}</div>
                 <div class="mt-20">
-                  <a :href="item.link" target="_blank" class="view-source ml-15 fs-12" >{{$t('news.original_article')}}</a>
+                  <a
+                    :href="isMockEnabled ? 'javascript:void(0)' : item.link"
+                    :target="isMockEnabled ? '_self' : '_blank'"
+                    class="view-source ml-15 fs-12"
+                    @click="handleNewsClick(item, $event)"
+                  >{{$t('news.original_article')}}</a>
                 </div>
               </div>
 
@@ -356,7 +361,12 @@
             </div>
             <div class="title ml-15 fw-b text-black mt-10 fs-16">{{item?.title}}</div>
             <div class="mt-20">
-              <a :href="item.link" target="_blank" class="view-source ml-15 fs-12" >{{$t('news.original_article')}}</a>
+              <a
+                    :href="isMockEnabled ? 'javascript:void(0)' : item.link"
+                    :target="isMockEnabled ? '_self' : '_blank'"
+                    class="view-source ml-15 fs-12"
+                    @click="handleNewsClick(item, $event)"
+                  >{{$t('news.original_article')}}</a>
             </div>
           </div>
         </div>
@@ -370,7 +380,7 @@
 
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, nextTick, computed } from 'vue';
-import { onLaunch, onShow, onLoad, onUnload } from "@dcloudio/uni-app";
+import { onLaunch, onShow, onLoad, onUnload, onHide } from "@dcloudio/uni-app";
 import { useSocket } from '@/utils/socket';
 import CustomNavBar from '@/components/customNavBar/index.vue'; // 使用大驼峰命名
 import quoteList from '@/components/business/quoteList/index.vue'; // 使用大驼峰命名
@@ -381,6 +391,8 @@ import { getNotice,getCustomerService } from '@/api/common';
 import rssService from '@/utils/rssService';
 import newsService from '@/api/news'
 import { useTheme } from '@/theme'
+import { isMockEnabled } from '@/mock'
+import { usePageAlive } from '@/composables/usePageAlive'
 
 // import rechargeSVG from '@/static/svg/home/recharge.svg'; // 导入SVG文件
 const themeVal = uni.getStorageSync('APP_THEME') || 'light'
@@ -421,6 +433,14 @@ const spotQuoteListRefs = ref<InstanceType<typeof quoteList> | null>(null);
 const futuresQuoteListRefs = ref<InstanceType<typeof quoteList> | null>(null);
 const metalsQuoteListRefs = ref<InstanceType<typeof quoteList> | null>(null);
 const socketService = computed(() => userStore.socketService);
+let tickerHandler: any = null
+let tickerSubscribed = false
+
+const PAGE_ROUTE = 'pages/home/index'
+/** 页面存活守卫：异步回调执行前必须仍在栈顶，onHide/onUnmounted 会取消待执行回调 */
+const pageAlive = usePageAlive(PAGE_ROUTE, {
+  onLeave: () => cleanupTicker()
+})
 
   onLoad(() => {
     uni.hideTabBar()
@@ -430,8 +450,8 @@ const socketService = computed(() => userStore.socketService);
   onMounted(() => {
     vTabs.value = true
 
-    // 切换类型时请求
-    nextTick(() => {
+    // 切换类型时请求；guard 保证极快切页后不再操作已销毁页面的子组件
+    pageAlive.run(() => {
       // 请求公告信息
       loadNoticeData()
       // 切换货币信息
@@ -441,6 +461,7 @@ const socketService = computed(() => userStore.socketService);
   });
 
   onShow(()=>{
+	  pageAlive.setVisible(true)
 	  if(userStore.userInfo.userId){
 	  	getBalance()
 	  }
@@ -454,44 +475,54 @@ const socketService = computed(() => userStore.socketService);
     active.value = 0
   }
 
+  /**
+   * 同步建立 ticker 订阅：订阅不依赖 DOM，无需 nextTick。
+   * 避免 0ms 切页时组件已销毁、订阅却在资产页建立且无人清理（B5 同类问题）。
+   */
   const subTicker=()=>{
-	  nextTick(() => {
-	  // 订阅BTC/USDT的实时行情
-	  setTimeout(()=>{
-	    socketService.value.subscribe('ticker');
-	    // 添加行情数据监听
-	    socketService.value.on('ticker', (data: any) => {
-	      // 示例数据结构处理：{ symbol: 'BTC/USDT', price: 50000, change: 0.22 }
-	      // tickerData.value[data.symbol] = data;
-	      let currentRef : any
-	      switch(active.value){
-	        case 0:
-	        currentRef = spotQuoteListRefs
-	        break
-	        case 1:
-	        currentRef = futuresQuoteListRefs
-	        break
-	      case 2:
-	        currentRef =metalsQuoteListRefs
-	        default:
-	      }
-	      currentRef.value?.refreshData(data);
-	    });
-	  },100)
-	  })
+	  if (!pageAlive.isAlive() || tickerSubscribed || !socketService.value) return
+	  tickerSubscribed = true
+	  socketService.value.subscribe('ticker');
+	  tickerHandler = (data: any) => {
+	    let currentRef : any
+	    switch(active.value){
+	      case 0:
+	      currentRef = spotQuoteListRefs
+	      break
+	      case 1:
+	      currentRef = futuresQuoteListRefs
+	      break
+	    case 2:
+	      currentRef =metalsQuoteListRefs
+	      break
+	      default:
+	    }
+	    currentRef?.value?.refreshData(data);
+	  }
+	  socketService.value.on('ticker', tickerHandler);
   }
 
-  // Disconnect from the socket server when the component is unmounted
+  const cleanupTicker = () => {
+    if (!tickerSubscribed) return
+    socketService.value?.unsubscribe('ticker')
+    if (tickerHandler) socketService.value?.off('ticker', tickerHandler)
+    tickerHandler = null
+    tickerSubscribed = false
+  }
+
+  onHide(() => {
+    pageAlive.setVisible(false)
+    cleanupTicker()
+  })
+
   onUnmounted(() => {
-    console.log('取消订阅 !!!!!!')
-    // 取消所有订阅
-    socketService.value.unsubscribe('ticker');
+    pageAlive.dispose()
+    cleanupTicker()
   });
 
   onUnload(() => {
-    console.log('uniapp的取消订阅')
-    // 取消所有订阅
-    socketService.value.unsubscribe('ticker');
+    pageAlive.dispose()
+    cleanupTicker()
   })
 const getCustomer =async() =>{
 	const data = await getCustomerService()
@@ -551,6 +582,7 @@ const getCustomer =async() =>{
   // 切换标签
   const onClickTab = (e: any) => {
     nextTick(() => {
+	  if (!pageAlive.isAlive()) return
 	  let currentRef : any
 	  switch(active.value){
 	  		  case 0:
@@ -569,6 +601,13 @@ const getCustomer =async() =>{
       currentRef.value?.loadData();
     })
   };
+
+  // Mock 资讯没有真实外链，点击只提示演示数据，避免打开空白页
+  const handleNewsClick = (_item: any, event: any) => {
+    if (!isMockEnabled) return
+    event?.preventDefault?.()
+    uni.showToast({ title: '演示资讯 · 离线 Mock 数据', icon: 'none' })
+  }
 
   // 切换新闻标签
   const clickNews = (e: any) => {
@@ -596,20 +635,25 @@ const getCustomer =async() =>{
     });
   }
   const goCustomerService = () => {
-    // uni.navigateTo({
-    //   url: '/pages/customerService/index',
-    // });
+    // Mock 模式必须短路第三方客服外跳，保持整站离线
+    if (isMockEnabled) {
+      uni.navigateTo({ url: '/pages/messageList/index' })
+      return
+    }
 	location.href = 'https://msg.btchatc1.top?appId=0qkyvQAz&userId='+userStore.userInfo.userId+'&redirectUrl='+encodeURIComponent(customerUrl.value)
   }
   
   const rsssub = async()=>{
 	  // console.log(' load rss')
+	  let nextFeed: any
 	  if(!news.value || news.value.name === 'cryptocurrency'){
-		  feed.value = await rssService.fetchRssFeed('https://rsshub.app/blockworks')
+		  nextFeed = await rssService.fetchRssFeed('https://rsshub.app/blockworks')
 	  }else{
-		  feed.value = await newsService.fetchRssData()
-		  console.log('feed data = ',feed.value)
+		  nextFeed = await newsService.fetchRssData()
 	  }
+	  // 异步返回后页面可能已销毁，避免卸载后继续写状态
+	  if (!pageAlive.isAlive()) return
+	  feed.value = nextFeed
   }
   
   

@@ -4,6 +4,7 @@ import type { HttpRequestOptions, RequestConfig, RequestOptions, UploadFileOptio
 import { RequestErrMsgEnum, RequestMethodsEnum } from '@/enums/requestEnums'
 import requestCancel from './cancel'
 import {i18n} from '@/i18n'
+import { isMockEnabled, mockRequest, mockUpload } from '@/mock'
 
 const { t } = i18n.global // 获取国际化函数
 
@@ -69,6 +70,15 @@ export default class HttpRequest {
         if (requestInterceptorsHook && isFunction(requestInterceptorsHook)) {
             mergeOptions = requestInterceptorsHook(mergeOptions, mergeConfig)
         }
+        // Mock 分支：在 requestInterceptorsHook 之后分流，直接返回已解包数据
+        if (isMockEnabled) {
+            return mockUpload({
+                url: mergeOptions.url,
+                method: mergeOptions.method,
+                data: mergeOptions.data,
+                header: mergeOptions.header
+            })
+        }
         return new Promise((resolve, reject) => {
             uni.uploadFile({
                 ...mergeOptions,
@@ -110,6 +120,15 @@ export default class HttpRequest {
             mergeConfig.requestHooks || {}
         if (requestInterceptorsHook && isFunction(requestInterceptorsHook)) {
             mergeOptions = requestInterceptorsHook(mergeOptions, mergeConfig)
+        }
+        // Mock 分支：失败关闭，不进入 uni.request，也不注册取消器
+        if (isMockEnabled) {
+            return mockRequest({
+                url: mergeOptions.url,
+                method: mergeOptions.method,
+                data: mergeOptions.data,
+                header: mergeOptions.header
+            })
         }
         return new Promise((resolve, reject) => {
             const requestTask = uni.request({

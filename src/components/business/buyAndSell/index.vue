@@ -170,10 +170,6 @@ import { useControlStore } from '@/stores/control';
 import { onShow } from '@dcloudio/uni-app';
 import { useI18n } from 'vue-i18n';
 
-// #ifdef APP-PLUS
-import { useClickOutside } from '@vant/use';
-// #endif
-
 const { t } = useI18n();
 const controlStore = useControlStore();
 const props = defineProps({

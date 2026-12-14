@@ -1,6 +1,7 @@
 import { TOKEN_KEY } from '@/enums/cacheEnums'
 import cache from '@/utils/cache'
 import { defineStore } from 'pinia'
+import { markRaw } from 'vue'
 import { getUserInfo } from '@/api/account'
 import { getCustomerService } from '@/api/common'
 import { useSocket } from '@/utils/socket';
@@ -59,7 +60,8 @@ export const useUserStore = defineStore('userStore', {
         },
         initSocket() {
             if (this.isLogin && !this.socketService) {
-                this.socketService = useSocket(import.meta.env.VITE_WEBSOCKET_BASE_URL)
+                // markRaw 避免 Pinia 深层响应式解包 SocketService 内部的 ref（如 isConnected）
+                this.socketService = markRaw(useSocket(import.meta.env.VITE_WEBSOCKET_BASE_URL))
                 this.socketService?.connect();
             }
         }

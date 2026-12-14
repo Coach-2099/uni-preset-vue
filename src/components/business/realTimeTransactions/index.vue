@@ -69,21 +69,35 @@
 </template>
 
 <script lang="ts" setup>
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { getDepth } from '@/api/quotes'
 import { useUserStore } from '@/stores/user';
 import { useControlStore } from '@/stores/control';
 import dataDefault from '@/components/dataDefault/index.vue';
 import { onShow } from '@dcloudio/uni-app';
 import { useI18n } from 'vue-i18n';
+import { usePageAlive } from '@/composables/usePageAlive';
 
 const { t } = useI18n();
 const props = defineProps({
   type:{
 	  type:String,
 	  default:'SPOT'
+  },
+  /** 是否当前可见面板：非当前 tab 不订阅 depth，避免隐藏面板继续接收推送 */
+  active: {
+	  type: Boolean,
+	  default: true
+  },
+  /** 宿主页面路由；用于极快连续切页时阻止隐藏页在异步回调中重新订阅 */
+  pageRoute: {
+	  type: String,
+	  default: ''
   }
 })
+
+const pageAlive = usePageAlive(props.pageRoute)
+const isComponentPageActive = () => pageAlive.isAlive()
 
 const controlStore = useControlStore();
 
@@ -102,48 +116,88 @@ const tradeToken = ref('') //交易币种
 const basicToken = ref('') //基础币种
 
 const subSymbol = ref('') //当前订阅的交易对
+let depthHandler: any = null
+let lastSymbol = ''
+// 页面/组件级可见性：onHide 后即使异步 getDepth 返回也不得重新订阅
+let realtimeActive = true
+
+const cleanupDepth = () => {
+  if (!subSymbol.value) return
+  socketService.value?.unsubscribe('depth', subSymbol.value)
+  if (depthHandler) {
+    socketService.value?.off(`${subSymbol.value}-depth`, depthHandler)
+  }
+  depthHandler = null
+  subSymbol.value = ''
+}
+
+const applyDepth = (data: any) => {
+  bidsList.value = Array.isArray(data?.bids) ? data.bids : []
+  asksList.value = Array.isArray(data?.asks) ? data.asks : []
+  depthData(bidsList.value, asksList.value, props.type)
+}
 
 watch(
   () => controlStore.getQuotesData(props.type)?.symbol,
-  (newVal, oldVal) => {
-    if(newVal){
-		socketService.value.unsubscribe('depth',oldVal); //取消原有订阅
-	}
+  (newVal) => {
+    if (!newVal || newVal === subSymbol.value) return
+    loadData({ klineType: props.type, symbol: newVal })
   }
 );
 
+// 页内 tab 切换：非当前面板立即取消 depth 订阅，当前面板重新加载并订阅
+watch(
+  () => props.active,
+  (isActive) => {
+    if (isActive) {
+      if (!realtimeActive || !isComponentPageActive()) return
+      // 面板隐藏期间 symbol 可能已切换，恢复时优先使用控制层当前 symbol，
+      // lastSymbol 仅作兜底，避免重新订阅到切换前的旧交易对。
+      const symbol = controlStore.getQuotesData(props.type)?.symbol || lastSymbol
+      if (symbol) loadData({ klineType: props.type, symbol })
+    } else {
+      cleanupDepth()
+    }
+  }
+)
+
 onMounted(()=>{
-	if(controlStore.getQuotesData(props.type)?.symbol){
-		subSymbol.value = controlStore.getQuotesData(props.type)?.symbol
-	}
-	loadData({klineType: props.type,
-		  symbol: subSymbol.value})
+  realtimeActive = true
+  if (!props.active || !isComponentPageActive()) return
+  const symbol = controlStore.getQuotesData(props.type)?.symbol || subSymbol.value
+  if (symbol) loadData({ klineType: props.type, symbol })
+})
+
+onUnmounted(() => {
+  pageAlive.dispose()
+  realtimeActive = false
+  cleanupDepth()
 })
 
 const loadData = async (params: any) => {
-  const data = await getDepth(params)
-  bidsList.value = data.bids
-  asksList.value = data.asks
-  const symbol = params.symbol.split('/')
-  tradeToken.value = symbol[0]
-  basicToken.value = symbol[1]
-  depthData(bidsList.value,asksList.value,props.type)
-  if(params.symbol){
-  	  subSymbol.value = params.symbol
-  }else{
-  	  subSymbol.value = controlStore.getQuotesData(props.type)?.symbol
-  }
-  subdepth(subSymbol.value)
+  if (!props.active || !realtimeActive || !isComponentPageActive()) return
+  const symbol = params.symbol || controlStore.getQuotesData(props.type)?.symbol
+  if (!symbol) return
+  lastSymbol = symbol
+  const data = await getDepth({ ...params, symbol })
+  // 异步返回时页面/tab 可能已隐藏，禁止在隐藏状态重新订阅 depth
+  if (!props.active || !realtimeActive || !isComponentPageActive()) return
+  applyDepth(data)
+  const parts = symbol.split('/')
+  tradeToken.value = parts[0]
+  basicToken.value = parts[1]
+  subdepth(symbol)
 }
 
-
 const subdepth =(symbol:string)=>{
-	socketService.value.subscribe('depth',symbol);
-	 socketService.value.on(`${symbol}-depth`, (item: any) => {
-		bidsList.value = item.bids
-		asksList.value = item.asks
-		depthData(bidsList.value,asksList.value,props.type)
-	 })
+  if (!socketService.value || !symbol || !isComponentPageActive() || subSymbol.value === symbol) return
+  cleanupDepth()
+  subSymbol.value = symbol
+  socketService.value.subscribe('depth',symbol);
+  depthHandler = (item: any) => {
+    applyDepth(item)
+  }
+  socketService.value.on(`${symbol}-depth`, depthHandler)
 }
 
 const depthData =(bidsList:any,asksList:any,type:string)=>{
@@ -167,8 +221,23 @@ const depthData =(bidsList:any,asksList:any,type:string)=>{
 }
  
 
+const suspendRealtime = () => {
+  realtimeActive = false
+  cleanupDepth()
+}
+
+const resumeRealtime = () => {
+  if (!isComponentPageActive()) return
+  realtimeActive = true
+  if (!props.active) return
+  const symbol = controlStore.getQuotesData(props.type)?.symbol || lastSymbol
+  if (symbol) loadData({ klineType: props.type, symbol })
+}
+
 defineExpose({
-  loadData
+  loadData,
+  suspendRealtime,
+  resumeRealtime
 })
 
 </script>

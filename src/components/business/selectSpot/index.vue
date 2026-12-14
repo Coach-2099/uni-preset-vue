@@ -79,12 +79,13 @@
 </template>
 
 <script lang="ts" setup>
-import { ref, nextTick, watch, defineEmits, computed } from 'vue';
+import { ref, nextTick, watch, defineEmits, computed, onUnmounted } from 'vue';
 import { getSymbolsLastPrice } from '@/api/quotes';
 import { getTicker } from '@/api/quotes';
 import { useControlStore } from '@/stores/control';
 import { useUserStore } from '@/stores/user';
 import { formartRose } from '@/utils/util'
+import { usePageAlive } from '@/composables/usePageAlive';
 const userStore = useUserStore();
 const props = defineProps({
   type: {
@@ -94,14 +95,24 @@ const props = defineProps({
   searchVal: {
     type: String,
     default: ''
+  },
+  /** 宿主页面路由；父组件未传时在创建时取当前栈顶路由 */
+  pageRoute: {
+    type: String,
+    default: ''
   }
 });
+
+const pageAlive = usePageAlive(props.pageRoute)
+const isComponentPageActive = () => pageAlive.isAlive()
 
 const klineType = ref('');
 
 const listData = ref<any[]>([]); // 从API获取的真实数据
 const loadingData = ref(true); // 加载状态
 const socketService = computed(() => userStore.socketService);
+let tickerHandler: any = null
+let tickerSubscribed = false
 
 const emit = defineEmits<{
   (e: 'closeModel', payload: {jumpType: any}): void
@@ -115,8 +126,11 @@ watch(() => props.searchVal, (newVal, oldVal) => {
   console.log('oldVal', oldVal)
 })
 
+/** 弹层关闭/页面隐藏时置 false，阻止 await 返回后重新订阅全局 ticker */
+let realtimeActive = true
+
 const loadData = async (kType: any) => {
-  console.log('加载数据！！！！！！！！！！！！！！！！！！！！！')
+  realtimeActive = true
   loadingData.value = true;
   klineType.value = kType
   // 使用解构赋值确保响应式更新
@@ -126,6 +140,8 @@ const loadData = async (kType: any) => {
   }
   // 添加await强制等待
   const data = await getSymbolsLastPrice(params)
+  // 异步返回时弹层可能已关闭/页面已切走，禁止再订阅
+  if (!realtimeActive || !isComponentPageActive()) return
   // 使用数组解构保持响应性
   listData.value = data.map((item: any) => ({
     ...item,
@@ -136,11 +152,21 @@ const loadData = async (kType: any) => {
   isSocket()
 };
 
+const stopTicker = () => {
+  realtimeActive = false
+  if (!tickerSubscribed) return
+  socketService.value?.unsubscribe('ticker')
+  if (tickerHandler) socketService.value?.off('ticker', tickerHandler)
+  tickerHandler = null
+  tickerSubscribed = false
+}
+
 const isSocket = () => {
-  console.log('进行socket连接')
-  // 查询数据后进行sockt 连接
+  if (!realtimeActive || !isComponentPageActive()) return
+  if (tickerSubscribed || !socketService.value) return
+  tickerSubscribed = true
   socketService.value.subscribe('ticker');
-  socketService.value.on('ticker', (data: any) => {
+  tickerHandler = (data: any) => {
     const index = listData.value.findIndex(item => item.symbol === data.symbol)
     if (index > -1) {
       // 使用对象展开保持响应性
@@ -152,8 +178,14 @@ const isSocket = () => {
         // rose: data.rose
       }
     }
-  })
+  }
+  socketService.value.on('ticker', tickerHandler)
 }
+
+onUnmounted(() => {
+  pageAlive.dispose()
+  stopTicker()
+})
 
 // 搜索方法
 const searchFun = async () => {
@@ -203,7 +235,8 @@ const formatVolume = (volume:any) => {
 
 defineExpose({
   loadData,
-  searchFun
+  searchFun,
+  stopTicker
 })
 
 </script>

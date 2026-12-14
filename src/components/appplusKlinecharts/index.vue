@@ -127,6 +127,13 @@ defineExpose({
 // 导入 klinecharts 和配置
 import { init, dispose } from 'klinecharts';
 import { config } from './klineConfig.js';
+import {
+  MAX_CANDLES,
+  normalizeCandle,
+  normalizeCandles,
+  trimCandles,
+  findCandleIndex
+} from './klineData.mjs';
 
 export default {
   // renderjs 数据
@@ -165,27 +172,8 @@ export default {
         const rawData = JSON.parse(newValue);
         console.log('数据解析成功，原始数据点数量:', rawData.length);
         
-        // 转换数据格式，处理时间戳
-        const formattedData = rawData.map(item => {
-          console.log('item!!!!!!!', item)
-          // 创建符合 KLineCharts 要求的格式
-          return { 
-            timestamp: typeof item.time === 'number' ? item.time * 1000 : Number(item.time) * 1000, // 转为毫秒级
-            open: Number(item.open),
-            high: Number(item.high),
-            low: Number(item.low),
-            close: Number(item.close),
-            volume: Number(item.volume)
-          };
-        }).filter(item => {
-          console.log('筛选时间', item.timestamp)
-          // 验证时间戳有效性
-          if (isNaN(item.timestamp) || !isFinite(item.timestamp)) {
-            console.error('发现无效时间戳:', item.timestamp);
-            return false;
-          }
-          return true;
-        });
+        // 统一转换为 klinecharts 要求的毫秒 timestamp schema，并固定 500 根上限
+        const formattedData = trimCandles(normalizeCandles(rawData), MAX_CANDLES);
         
         console.log('数据格式转换完成，有效数据点:', formattedData.length);
         this.chartData = formattedData;
@@ -291,37 +279,21 @@ export default {
       }
       
       try {
-        const candle = JSON.parse(candleStr);
+        // 业务层传入秒级 time，统一归一化为毫秒 timestamp
+        const candle = normalizeCandle(JSON.parse(candleStr));
+        if (!candle) throw new Error('无效的K线数据');
         console.log('更新最后一个K线数据:', candle);
         
-        // 验证和修复时间戳
-        if (typeof candle.time === 'string') {
-          candle.time = Number(candle.time);
-        } else if (candle.time instanceof Date) {
-          candle.time = Math.floor(candle.time.getTime() / 1000);
-        }
+        const dataIndex = findCandleIndex(this.chartData, candle.timestamp);
         
-        if (isNaN(candle.time) || !isFinite(candle.time)) {
-          throw new Error(`无效的时间戳: ${candle.time}`);
-        }
-        
-        // 根据 KLineChart 文档，使用 updateData 方法更新最后一条数据
-        if (this.chartData.length > 0) {
-          // 根据时间戳找到对应的数据索引
-          const dataIndex = this.chartData.findIndex(item => item.time === candle.time);
-          
-          if (dataIndex >= 0) {
-            // 更新本地数据
-            this.chartData[dataIndex] = candle;
-            
-            // 更新图表数据
-            this.chart.updateData(candle);
-            console.log('成功更新最后一条K线数据');
-          } else {
-            console.warn('未找到匹配的K线数据进行更新');
-            // 如果找不到匹配的数据，可能需要添加新数据
-            this.appendNewCandle(candleStr);
-          }
+        if (dataIndex >= 0) {
+          // 更新本地数据（保持 chartData 只有 timestamp schema）
+          this.chartData[dataIndex] = candle;
+          this.chart.updateData(candle);
+          console.log('成功更新最后一条K线数据');
+        } else {
+          console.warn('未找到匹配的K线数据进行更新，转为追加');
+          this.appendNewCandle(JSON.stringify(candle));
         }
         
         // 强制重新渲染
@@ -339,11 +311,12 @@ export default {
       }
       
       try {
-        const candle = JSON.parse(candleStr);
+        const candle = normalizeCandle(JSON.parse(candleStr));
+        if (!candle) throw new Error('无效的K线数据');
         console.log('添加新的K线数据:', candle);
         
-        // 检查是否已存在相同时间的数据
-        const existingIndex = this.chartData.findIndex(item => item.time === candle.time);
+        // 检查是否已存在相同 timestamp 的数据
+        const existingIndex = findCandleIndex(this.chartData, candle.timestamp);
         
         if (existingIndex >= 0) {
           // 如果已存在相同时间的数据，则更新它
@@ -351,17 +324,25 @@ export default {
           this.chart.updateData(candle);
           console.log('更新已存在的K线数据');
         } else {
+          const last = this.chartData[this.chartData.length - 1];
+          if (last && candle.timestamp < last.timestamp) {
+            console.warn('忽略早于最后一根的K线数据:', candle.timestamp, last.timestamp);
+            return;
+          }
+
           // 添加到本地数据
           this.chartData.push(candle);
           
-          // 使用 addData 方法添加新数据
+          // 使用 addData 方法添加新数据（含毫秒 timestamp）
           this.chart.addData(candle);
           console.log('添加新的K线数据成功');
           
-          // 如果数据超过了一定数量，可以考虑移除最旧的数据
-          const maxDataPoints = 1000; // 最大数据点数量，可以根据需要调整
-          if (this.chartData.length > maxDataPoints) {
-            this.chartData.shift(); // 移除最旧的数据
+          // 固定 500 根上限；裁剪后同步给图表内部，避免图表继续持有旧数据
+          if (this.chartData.length > MAX_CANDLES) {
+            this.chartData = trimCandles(this.chartData, MAX_CANDLES);
+            if (this.chart && typeof this.chart.applyNewData === 'function') {
+              this.chart.applyNewData(this.chartData);
+            }
           }
         }
         

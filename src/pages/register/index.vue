@@ -146,7 +146,7 @@
         <div class="flex flex-1 items-center inputTemp">
           <image
             class="leftIcodeIcon mx-10"
-            src="@/static/images/ICodeIcon.png"
+            src="@/static/images/iCodeIcon.png"
             mode="scaleToFill"
           />
           <input

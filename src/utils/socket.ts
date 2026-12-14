@@ -1,11 +1,12 @@
 import { ref } from "vue";
+import { createMockSocketService, isMockEnabled } from "@/mock";
 
 // 事件回调类型定义
 type EventCallback<T = any> = (data: T) => void;
 
 class SocketService {
   private ws: WebSocket | null = null;
-  private eventHandlers = new Map<string, EventCallback>();
+  private eventHandlers = new Map<string, Set<EventCallback>>();
   public isConnected = ref(false);
 
   // 心跳机制相关属性
@@ -366,8 +367,15 @@ class SocketService {
     }
     try {
       const { event, payload,type } = JSON.parse(data);
-      const handler = this.eventHandlers.get(event);
-      handler?.(payload,type);
+      const handlers = this.eventHandlers.get(event);
+      if (!handlers) return;
+      Array.from(handlers).forEach((handler) => {
+        try {
+          handler(payload, type);
+        } catch (error) {
+          console.warn('[socket] event handler error', event);
+        }
+      });
     } catch (e) {
       // console.error('消息解析失败', e);
     }
@@ -405,15 +413,17 @@ class SocketService {
   // 新增：触发事件监听器重新初始化
   private triggerEventHandlersReconnect() {
     // 向每个事件监听器发送重连通知
-    this.eventHandlers.forEach((callback, event) => {
+    this.eventHandlers.forEach((callbacks, event) => {
       // 只处理特定格式的事件（如 symbol-ticker）
       if (event.includes('-')) {
-        try {
-          // 发送一个特殊事件通知监听器重新初始化
-          callback({ type: 'reconnect' });
-        } catch (e) {
-          console.error(`重连通知事件 ${event} 处理失败:`, e);
-        }
+        Array.from(callbacks).forEach((callback) => {
+          try {
+            // 发送一个特殊事件通知监听器重新初始化
+            callback({ type: 'reconnect' });
+          } catch (e) {
+            console.error(`重连通知事件 ${event} 处理失败:`, e);
+          }
+        });
       }
     });
   }
@@ -519,15 +529,28 @@ class SocketService {
    * @param callback - 回调函数
    */
   on<T = any>(event: string, callback: EventCallback<T>) {
-    this.eventHandlers.set(event, callback); // 保存处理器
+    let callbacks = this.eventHandlers.get(event);
+    if (!callbacks) {
+      callbacks = new Set();
+      this.eventHandlers.set(event, callbacks);
+    }
+    callbacks.add(callback as EventCallback);
   }
 
   /**
    * 移除事件监听
    * @param event - 事件名称
+   * @param callback - 可选；传入时只移除该回调，不传时清空该事件全部回调
    */
-  off(event: string) {
-    this.eventHandlers.delete(event);  // 移除处理器
+  off(event: string, callback?: EventCallback) {
+    if (!callback) {
+      this.eventHandlers.delete(event);
+      return;
+    }
+    const callbacks = this.eventHandlers.get(event);
+    if (!callbacks) return;
+    callbacks.delete(callback);
+    if (callbacks.size === 0) this.eventHandlers.delete(event);
   }
 
   //------------------- 心跳机制私有方法 -------------------
@@ -740,5 +763,7 @@ interface SocketOptions {
  * @returns SocketService实例
  */
 export const useSocket = (url: string, options?: SocketOptions) => {
+  // Mock 模式不进入真实 SocketService 构造函数，避免 document/网络监听/真实 WebSocket
+  if (isMockEnabled) return createMockSocketService();
   return new SocketService(url, options);
 };

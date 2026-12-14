@@ -7,9 +7,9 @@
         <p class="fs-24 mt-20 fw-b text-black">
           $
           <text v-if="type == 'Deposit'">{{ detailInfo.rechargeAmount }}</text>
-          <text v-if="type == 'Withdraw'">{{ detailInfo.arrivalAmoumt }}</text>
-          <text v-if="type == 'Transfer'">{{ detailInfo.arrivalAmoumt }}</text>
-          - {{ detailInfo.symbol }}
+          <text v-if="type == 'Withdraw'">{{ detailInfo.arrivalAmoumt ?? detailInfo.tradeAmount }}</text>
+          <text v-if="type == 'Transfer'">{{ detailInfo.arrivalAmoumt ?? detailInfo.transferAmount }}</text>
+          - {{ detailInfo.symbol || detailInfo.token }}
         </p>
         <div class="successTemp mt-20 w-100 flex justify-center items-center">
           <image
@@ -77,7 +77,7 @@ const { t } = useI18n();
 const AddressAddressVal = ref('TCkPH6qgSRPNZZrfuvAoW2rZ8K10wLmNcB');
 const HashVal = ref('be2dca069689d766e860012f18602d0d909002c42cb331ff7da4ebb58b5fcc02');
 
-const detailInfo = ref({})
+const detailInfo = ref<Record<string, any>>({})
 const type = ref('')
 
 const copyText = (value:string) => {

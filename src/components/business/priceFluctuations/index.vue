@@ -99,12 +99,12 @@
 
 <script setup lang="ts">
 import { ref, watch, computed, onMounted, onUnmounted, onDeactivated } from 'vue';
-import { onLaunch, onShow, onLoad, onUnload } from "@dcloudio/uni-app";
 import { getDepth } from '@/api/quotes'
 import { useControlStore } from '@/stores/control'
 import { storeToRefs } from 'pinia'
 import { useUserStore } from '@/stores/user';
 import { useI18n } from 'vue-i18n';
+import { usePageAlive } from '@/composables/usePageAlive';
 
 const { t } = useI18n();
 const props = defineProps({
@@ -115,8 +115,18 @@ const props = defineProps({
   type:{
 	  type:String,
 	  default:'SPOT'
+  },
+  /** 宿主页面路由；用于极快连续切页时阻止隐藏页在异步回调中恢复订阅 */
+  pageRoute: {
+	  type: String,
+	  default: ''
   }
 })
+
+const pageAlive = usePageAlive(props.pageRoute)
+/** 页面隐藏/组件失活后置 false，阻止 await 返回后重新订阅 depth */
+let realtimeActive = true
+const isComponentPageActive = () => realtimeActive && pageAlive.isAlive()
 
 const userStore = useUserStore();
 const socketService = computed(() => userStore.socketService);
@@ -135,76 +145,78 @@ const tradeToken = ref('') //交易币种
 const basicToken = ref('') //基础币种
 
 const subSymbol = ref('') //当前订阅的交易对
+let depthHandler: any = null
 
-const MAX_DEPTH_LENGTH = 7 // 最大显示20条深度数据
+const MAX_DEPTH_LENGTH = 7 // 页面最多展示 7 档深度
+
+const cleanupDepth = () => {
+  if (!subSymbol.value) return
+  socketService.value?.unsubscribe('depth', subSymbol.value)
+  if (depthHandler) {
+    socketService.value?.off(`${subSymbol.value}-depth`, depthHandler)
+  }
+  depthHandler = null
+  subSymbol.value = ''
+}
+
+const applyDepth = (data: any) => {
+  const bids = Array.isArray(data?.bids) ? data.bids.slice(0, MAX_DEPTH_LENGTH) : []
+  const asks = Array.isArray(data?.asks) ? data.asks.slice(0, MAX_DEPTH_LENGTH) : []
+  bidsList.value = bids
+  asksList.value = asks
+  depthData(bids, asks, props.type)
+}
 
 // 监控交易对变化
 watch(
   () => controlStore.getQuotesData(props.type)?.symbol,
-  (newVal, oldVal) => {
-    if(newVal){
-      socketService.value.unsubscribe('depth',oldVal); //取消原有订阅
-    }
+  (newVal) => {
+    if (!newVal || newVal === subSymbol.value) return
+    loadData({ klineType: props.type, symbol: newVal })
   }
 );
 
-onShow(() => {
-  // #ifdef APP-PLUS
-  if(controlStore.getQuotesData(props.type)?.symbol){
-    subSymbol.value = controlStore.getQuotesData(props.type)?.symbol
-  }
-  loadData({klineType: props.type, symbol: subSymbol.value})
-  // #endif
-})
-
 onMounted(()=>{
-  // #ifdef H5
-	if(controlStore.getQuotesData(props.type)?.symbol){
-		subSymbol.value = controlStore.getQuotesData(props.type)?.symbol
-	}
-	loadData({klineType: props.type, symbol: subSymbol.value})
-  // #endif
+  realtimeActive = true
+  if (!isComponentPageActive()) return
+  const symbol = controlStore.getQuotesData(props.type)?.symbol || subSymbol.value
+  if (symbol) loadData({ klineType: props.type, symbol })
 })
 
-onUnmounted(() => {})
+onUnmounted(() => {
+  realtimeActive = false
+  pageAlive.dispose()
+  cleanupDepth()
+})
 
 onDeactivated(() => {
-  // 原代码中 controlStore.getQuotesData 是一个函数，需要传入参数调用后才能访问 symbol 属性
-  // 修改为调用函数并传入 props.type 参数
-
-  const NowSymbol = controlStore.getQuotesData(props.type)?.symbol
-  socketService.value.unsubscribe('depth',NowSymbol);
+  realtimeActive = false
+  cleanupDepth()
 })
 
 // 加载数据
 const loadData = async (params: any) => {
-  const data = await getDepth(params)
-  bidsList.value = data.bids
-  asksList.value = data.asks
-  bidsList.value = data.bids.slice(0, MAX_DEPTH_LENGTH)
-  asksList.value = data.asks.slice(0, MAX_DEPTH_LENGTH)
-  const symbol = params.symbol.split('/')
-  tradeToken.value = symbol[0]
-  basicToken.value = symbol[1]
-  depthData(bidsList.value,asksList.value,props.type)
-  if(params.symbol){
-	  subSymbol.value = params.symbol
-  }else{
-	  subSymbol.value = controlStore.getQuotesData(props.type)?.symbol
-  }
-  subdepth(subSymbol.value)
+  if (!isComponentPageActive()) return
+  const symbol = params.symbol || controlStore.getQuotesData(props.type)?.symbol
+  if (!symbol) return
+  const data = await getDepth({ ...params, symbol })
+  if (!isComponentPageActive()) return
+  applyDepth(data)
+  const parts = symbol.split('/')
+  tradeToken.value = parts[0]
+  basicToken.value = parts[1]
+  subdepth(symbol)
 }
 
 const subdepth =(symbol:string)=>{
-	socketService.value.subscribe('depth',symbol);
-  socketService.value.on(`${symbol}-depth`, (item: any) => {
-		bidsList.value = item.bids
-		asksList.value = item.asks
-    // 对实时数据也添加长度限制
-    bidsList.value = item.bids.slice(0, MAX_DEPTH_LENGTH)
-    asksList.value = item.asks.slice(0, MAX_DEPTH_LENGTH)
-		depthData(bidsList.value,asksList.value,props.type)
-  })
+  if (!socketService.value || !symbol || !isComponentPageActive() || subSymbol.value === symbol) return
+  cleanupDepth()
+  subSymbol.value = symbol
+  socketService.value.subscribe('depth',symbol);
+  depthHandler = (item: any) => {
+    applyDepth(item)
+  }
+  socketService.value.on(`${symbol}-depth`, depthHandler)
 }
 
 const depthData =(bidsList:any,asksList:any,type:string)=>{
@@ -226,8 +238,22 @@ const depthData =(bidsList:any,asksList:any,type:string)=>{
 	  : 50 // 默认值防止除零错误
 	  rightWidth.value = Number(100 - leftWidth.value).toFixed(0)
 }
+const suspendRealtime = () => {
+  realtimeActive = false
+  cleanupDepth()
+}
+
+const resumeRealtime = () => {
+  realtimeActive = true
+  if (!isComponentPageActive()) return
+  const symbol = controlStore.getQuotesData(props.type)?.symbol || subSymbol.value
+  if (symbol) loadData({ klineType: props.type, symbol })
+}
+
 defineExpose({
-  loadData
+  loadData,
+  suspendRealtime,
+  resumeRealtime
 })
 </script>
 
